@@ -1,11 +1,12 @@
 package net.noblesite.captainslog.wear.presentation
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -33,45 +34,23 @@ import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.TimeText
 import com.google.android.gms.wearable.Wearable
-import net.noblesite.captainslog.wear.shared.LogTextCleaner
 import net.noblesite.captainslog.wear.shared.WatchPayload
 
 class MainActivity : ComponentActivity() {
-    private var status by mutableStateOf("Listening...")
+    private var status by mutableStateOf(UiState.Listening)
+    private var currentTranscript by mutableStateOf("")
     private var retryPayload by mutableStateOf<ByteArray?>(null)
-
-    private val speechLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        Log.d(TAG, "Speech activity resultCode=${result.resultCode}")
-        if (result.resultCode == Activity.RESULT_OK) {
-            val rawText = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-                .orEmpty()
-            Log.d(TAG, "Speech transcript received rawLength=${rawText.length}")
-            if (rawText.isBlank()) {
-                Log.w(TAG, "Speech transcript was blank")
-                status = "Transmission Failed"
-                return@registerForActivityResult
-            }
-            val cleanedText = LogTextCleaner.clean(rawText)
-            Log.d(TAG, "Cleaned transcript cleanedLength=${cleanedText.length}")
-            sendToPhone(WatchPayload.encode(rawText, cleanedText.ifBlank { rawText.trim() }))
-        } else {
-            Log.w(TAG, "Speech recognition canceled or failed resultCode=${result.resultCode}")
-            status = "Transmission Failed"
-        }
-    }
+    private var isFinalizing = false
+    private var speechRecognizer: SpeechRecognizer? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         Log.d(TAG, "Microphone permission result granted=$granted")
         if (granted) {
-            startSpeechRecognition()
+            startListening()
         } else {
-            status = "Microphone permission needed."
+            status = UiState.TransmissionFailed
         }
     }
 
@@ -81,7 +60,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             WatchLogScreen(
                 status = status,
-                canRetry = retryPayload != null,
+                transcript = currentTranscript,
+                canRetry = retryPayload != null && status == UiState.TransmissionFailed,
+                canSendNow = currentTranscript.isNotBlank() && status == UiState.Listening,
+                onSendNow = { finalizeAndSend(currentTranscript) },
                 onRetry = { retryPayload?.let(::sendToPhone) },
                 onListen = { requestMicrophoneAndListen() },
                 onCancel = { finish() },
@@ -90,41 +72,182 @@ class MainActivity : ComponentActivity() {
         requestMicrophoneAndListen()
     }
 
+    override fun onDestroy() {
+        Log.d(TAG, "Destroying SpeechRecognizer")
+        speechRecognizer?.setRecognitionListener(null)
+        speechRecognizer?.cancel()
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        super.onDestroy()
+    }
+
     private fun requestMicrophoneAndListen() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
         ) {
             Log.d(TAG, "Microphone permission already granted")
-            startSpeechRecognition()
+            startListening()
         } else {
-            // Sideloaded Wear OS builds still need this runtime permission grant.
             Log.d(TAG, "Requesting microphone permission")
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun startSpeechRecognition() {
-        Log.d(TAG, "Starting system speech recognizer")
-        status = "Listening..."
+    private fun startListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Log.e(TAG, "SpeechRecognizer is not available on this watch")
+            status = UiState.TransmissionFailed
+            return
+        }
+
+        isFinalizing = false
         retryPayload = null
+        currentTranscript = ""
+        status = UiState.Listening
+
+        val recognizer = speechRecognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
+            speechRecognizer = it
+        }
+        recognizer.setRecognitionListener(logRecognitionListener)
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
             putExtra(RecognizerIntent.EXTRA_PROMPT, "Captain’s Log")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
         }
-        speechLauncher.launch(intent)
+
+        Log.d(TAG, "Starting SpeechRecognizer listening session")
+        recognizer.startListening(intent)
+    }
+
+    private val logRecognitionListener = object : RecognitionListener {
+        override fun onReadyForSpeech(params: Bundle?) {
+            Log.d(TAG, "SpeechRecognizer ready")
+            status = UiState.Listening
+        }
+
+        override fun onBeginningOfSpeech() {
+            Log.d(TAG, "Speech began")
+        }
+
+        override fun onRmsChanged(rmsdB: Float) = Unit
+
+        override fun onBufferReceived(buffer: ByteArray?) = Unit
+
+        override fun onEndOfSpeech() {
+            Log.d(TAG, "Speech ended")
+            if (!isFinalizing) {
+                status = UiState.Processing
+            }
+        }
+
+        override fun onError(error: Int) {
+            Log.w(TAG, "SpeechRecognizer error=$error isFinalizing=$isFinalizing currentLength=${currentTranscript.length}")
+            if (isFinalizing) return
+
+            if (currentTranscript.isBlank()) {
+                status = UiState.NoLogContent
+            } else {
+                finalizeAndSend(currentTranscript)
+            }
+        }
+
+        override fun onResults(results: Bundle?) {
+            val transcript = bestTranscript(results)
+            Log.d(TAG, "Final results transcriptLength=${transcript.length} isFinalizing=$isFinalizing")
+            if (transcript.isNotBlank()) {
+                currentTranscript = transcript
+            }
+            if (!isFinalizing) {
+                finalizeAndSend(currentTranscript)
+            }
+        }
+
+        override fun onPartialResults(partialResults: Bundle?) {
+            if (isFinalizing) return
+
+            val transcript = bestTranscript(partialResults)
+            if (transcript.isBlank()) return
+
+            currentTranscript = transcript
+            val (cleaned, commandDetected) = cleanTranscript(transcript)
+            Log.d(
+                TAG,
+                "Partial transcript rawLength=${transcript.length} cleanedLength=${cleaned.length} commandDetected=$commandDetected",
+            )
+            if (commandDetected) {
+                Log.i(TAG, "End phrase detected from partial results")
+                speechRecognizer?.stopListening()
+                finalizeAndSend(transcript)
+            }
+        }
+
+        override fun onEvent(eventType: Int, params: Bundle?) = Unit
+    }
+
+    private fun bestTranscript(bundle: Bundle?): String {
+        return bundle
+            ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+            ?.firstOrNull { it.isNotBlank() }
+            ?.trim()
+            .orEmpty()
+    }
+
+    private fun finalizeAndSend(rawTranscript: String) {
+        if (isFinalizing) {
+            Log.d(TAG, "Ignoring duplicate finalize request")
+            return
+        }
+        isFinalizing = true
+        status = UiState.Processing
+        runCatching { speechRecognizer?.stopListening() }
+
+        val raw = rawTranscript.trim()
+        val (cleaned, commandDetected) = cleanTranscript(raw)
+        Log.d(
+            TAG,
+            "Finalizing transcript rawLength=${raw.length} cleanedLength=${cleaned.length} commandDetected=$commandDetected",
+        )
+
+        if (cleaned.isBlank()) {
+            Log.w(TAG, "No log content detected after cleaning")
+            retryPayload = null
+            isFinalizing = false
+            status = UiState.NoLogContent
+            return
+        }
+
+        sendToPhone(WatchPayload.encode(raw, cleaned))
+    }
+
+    private fun cleanTranscript(raw: String): Pair<String, Boolean> {
+        var cleaned = raw.trim()
+        var commandDetected = false
+        endPhrases.forEach { phrase ->
+            val regex = Regex("\\b${Regex.escape(phrase)}\\b", RegexOption.IGNORE_CASE)
+            if (regex.containsMatchIn(cleaned)) {
+                commandDetected = true
+                cleaned = regex.replace(cleaned, "").trim()
+            }
+        }
+        cleaned = cleaned
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        return cleaned to commandDetected
     }
 
     private fun sendToPhone(payload: ByteArray) {
         Log.d(TAG, "Preparing to send payload bytes=${payload.size}")
-        status = "Sending..."
+        status = UiState.Processing
         retryPayload = payload
         Wearable.getNodeClient(this).connectedNodes
             .addOnSuccessListener { nodes ->
                 Log.d(TAG, "Connected nodes count=${nodes.size} names=${nodes.joinToString { it.displayName }}")
                 if (nodes.isEmpty()) {
                     Log.w(TAG, "No connected phone/watch nodes available")
-                    status = "Transmission Failed"
+                    isFinalizing = false
+                    status = UiState.TransmissionFailed
                     return@addOnSuccessListener
                 }
 
@@ -137,7 +260,7 @@ class MainActivity : ComponentActivity() {
                         .addOnSuccessListener {
                             Log.i(TAG, "Message send succeeded node=${node.displayName} requestId=$it")
                             sent = true
-                            status = "Entry Recorded"
+                            status = UiState.EntryRecorded
                             retryPayload = null
                             window.decorView.postDelayed({ finish() }, 900)
                         }
@@ -145,41 +268,52 @@ class MainActivity : ComponentActivity() {
                             Log.e(TAG, "Message send failed node=${node.displayName}", it)
                             remaining -= 1
                             if (!sent && remaining == 0) {
-                                status = "Transmission Failed"
+                                isFinalizing = false
+                                status = UiState.TransmissionFailed
                             }
                         }
                 }
             }
             .addOnFailureListener {
                 Log.e(TAG, "Unable to query connected nodes", it)
-                status = "Transmission Failed"
+                isFinalizing = false
+                status = UiState.TransmissionFailed
             }
     }
 
     companion object {
         private const val TAG = "CaptainsLogWear"
+
+        private val endPhrases = listOf(
+            "computer end log",
+            "captain end log",
+            "end log",
+        )
     }
+}
+
+private enum class UiState(
+    val title: String,
+    val subtitle: String,
+) {
+    Listening("Captain’s Log", "Listening"),
+    Processing("Captain’s Log", "Processing"),
+    EntryRecorded("Entry Recorded", "Log synchronized."),
+    NoLogContent("No Log Content", "No log content detected."),
+    TransmissionFailed("Transmission Failed", "Unable to reach phone."),
 }
 
 @Composable
 private fun WatchLogScreen(
-    status: String,
+    status: UiState,
+    transcript: String,
     canRetry: Boolean,
+    canSendNow: Boolean,
+    onSendNow: () -> Unit,
     onRetry: () -> Unit,
     onListen: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val title = when (status) {
-        "Entry Recorded" -> "Entry Recorded"
-        "Transmission Failed" -> "Transmission Failed"
-        else -> "Captain’s Log"
-    }
-    val subtitle = when (status) {
-        "Entry Recorded" -> "Log synchronized."
-        "Transmission Failed" -> "Unable to reach phone."
-        else -> status
-    }
-
     MaterialTheme {
         Box(
             modifier = Modifier
@@ -194,16 +328,23 @@ private fun WatchLogScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = title,
+                    text = status.title,
                     textAlign = TextAlign.Center,
                     color = FederationGold,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = subtitle,
+                    text = status.subtitle,
                     textAlign = TextAlign.Center,
                     color = SoftWhite,
                 )
+                if (transcript.isNotBlank() && status == UiState.Listening) {
+                    Text(
+                        text = transcript.take(80),
+                        textAlign = TextAlign.Center,
+                        color = SoftWhite.copy(alpha = 0.78f),
+                    )
+                }
                 if (canRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = onRetry) {
@@ -213,9 +354,18 @@ private fun WatchLogScreen(
                             Text("Cancel")
                         }
                     }
-                } else if (status == "Transmission Failed") {
-                    Button(onClick = onListen) {
-                        Text("Listen")
+                } else if (canSendNow) {
+                    Button(onClick = onSendNow) {
+                        Text("Send Now")
+                    }
+                } else if (status == UiState.NoLogContent || status == UiState.TransmissionFailed) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onListen) {
+                            Text("Listen")
+                        }
+                        Button(onClick = onCancel) {
+                            Text("Cancel")
+                        }
                     }
                 }
             }
