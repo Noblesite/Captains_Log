@@ -39,6 +39,7 @@ import net.noblesite.captainslog.wear.shared.WatchPayload
 class MainActivity : ComponentActivity() {
     private var status by mutableStateOf(UiState.Listening)
     private var currentTranscript by mutableStateOf("")
+    private var accumulatedTranscript = ""
     private var retryPayload by mutableStateOf<ByteArray?>(null)
     private var isFinalizing = false
     private var speechRecognizer: SpeechRecognizer? = null
@@ -48,7 +49,7 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         Log.d(TAG, "Microphone permission result granted=$granted")
         if (granted) {
-            startListening()
+            startListening(resetTranscript = true)
         } else {
             status = UiState.TransmissionFailed
         }
@@ -65,7 +66,7 @@ class MainActivity : ComponentActivity() {
                 canSendNow = currentTranscript.isNotBlank() && status == UiState.Listening,
                 onSendNow = { finalizeAndSend(currentTranscript) },
                 onRetry = { retryPayload?.let(::sendToPhone) },
-                onListen = { requestMicrophoneAndListen() },
+            onListen = { requestMicrophoneAndListen() },
                 onCancel = { finish() },
             )
         }
@@ -86,14 +87,14 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         ) {
             Log.d(TAG, "Microphone permission already granted")
-            startListening()
+            startListening(resetTranscript = true)
         } else {
             Log.d(TAG, "Requesting microphone permission")
             permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    private fun startListening() {
+    private fun startListening(resetTranscript: Boolean) {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             Log.e(TAG, "SpeechRecognizer is not available on this watch")
             status = UiState.TransmissionFailed
@@ -102,7 +103,10 @@ class MainActivity : ComponentActivity() {
 
         isFinalizing = false
         retryPayload = null
-        currentTranscript = ""
+        if (resetTranscript) {
+            accumulatedTranscript = ""
+            currentTranscript = ""
+        }
         status = UiState.Listening
 
         val recognizer = speechRecognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
@@ -149,7 +153,8 @@ class MainActivity : ComponentActivity() {
             if (currentTranscript.isBlank()) {
                 status = UiState.NoLogContent
             } else {
-                finalizeAndSend(currentTranscript)
+                status = UiState.Listening
+                restartListeningAfterPause()
             }
         }
 
@@ -157,10 +162,19 @@ class MainActivity : ComponentActivity() {
             val transcript = bestTranscript(results)
             Log.d(TAG, "Final results transcriptLength=${transcript.length} isFinalizing=$isFinalizing")
             if (transcript.isNotBlank()) {
-                currentTranscript = transcript
+                currentTranscript = mergeTranscript(accumulatedTranscript, transcript)
             }
             if (!isFinalizing) {
-                finalizeAndSend(currentTranscript)
+                val (cleaned, commandDetected) = cleanTranscript(currentTranscript)
+                if (commandDetected) {
+                    Log.i(TAG, "End phrase detected from final results")
+                    finalizeAndSend(currentTranscript)
+                } else {
+                    accumulatedTranscript = cleaned
+                    currentTranscript = accumulatedTranscript
+                    status = UiState.Listening
+                    restartListeningAfterPause()
+                }
             }
         }
 
@@ -170,16 +184,17 @@ class MainActivity : ComponentActivity() {
             val transcript = bestTranscript(partialResults)
             if (transcript.isBlank()) return
 
-            currentTranscript = transcript
-            val (cleaned, commandDetected) = cleanTranscript(transcript)
+            val combinedTranscript = mergeTranscript(accumulatedTranscript, transcript)
+            currentTranscript = combinedTranscript
+            val (cleaned, commandDetected) = cleanTranscript(combinedTranscript)
             Log.d(
                 TAG,
-                "Partial transcript rawLength=${transcript.length} cleanedLength=${cleaned.length} commandDetected=$commandDetected",
+                "Partial transcript rawLength=${combinedTranscript.length} cleanedLength=${cleaned.length} commandDetected=$commandDetected",
             )
             if (commandDetected) {
                 Log.i(TAG, "End phrase detected from partial results")
                 speechRecognizer?.stopListening()
-                finalizeAndSend(transcript)
+                finalizeAndSend(combinedTranscript)
             }
         }
 
@@ -192,6 +207,31 @@ class MainActivity : ComponentActivity() {
             ?.firstOrNull { it.isNotBlank() }
             ?.trim()
             .orEmpty()
+    }
+
+    private fun restartListeningAfterPause() {
+        window.decorView.postDelayed(
+            {
+                if (!isFinishing && !isDestroyed && !isFinalizing && status == UiState.Listening) {
+                    Log.d(TAG, "Restarting SpeechRecognizer after pause")
+                    startListening(resetTranscript = false)
+                }
+            },
+            RESTART_LISTENING_DELAY_MS,
+        )
+    }
+
+    private fun mergeTranscript(existing: String, latest: String): String {
+        val oldText = existing.trim()
+        val newText = latest.trim()
+        if (oldText.isBlank()) return newText
+        if (newText.isBlank()) return oldText
+        if (oldText.equals(newText, ignoreCase = true)) return oldText
+        if (oldText.contains(newText, ignoreCase = true)) return oldText
+        if (newText.contains(oldText, ignoreCase = true)) return newText
+        return "$oldText $newText"
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun finalizeAndSend(rawTranscript: String) {
@@ -283,6 +323,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "CaptainsLogWear"
+        private const val RESTART_LISTENING_DELAY_MS = 350L
 
         private val endPhrases = listOf(
             "computer end log",
