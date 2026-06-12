@@ -24,7 +24,7 @@ The app is designed as a private personal event log for factual legal/event docu
 1. Launch Captain’s Log on the watch.
 2. The watch requests microphone permission if needed, then starts a local `SpeechRecognizer` session.
 3. Speak a note. Brief pauses commit the current speech segment and listening resumes.
-4. Saying `computer end log`, `captain end log`, `end captain’s log`, or `end log` automatically finalizes the note. The raw recognition result is preserved as much as possible, and the cleaned entry removes the command phrase.
+4. Saying `computer end log`, `captain end log`, `end captain’s log`, or `end log` automatically finalizes the note. The matcher also tolerates common watch transcription mistakes such as `and captin’s log`. The raw recognition result is preserved as much as possible, and the cleaned entry removes the command phrase.
 5. Tap `Send Now` to send the best current transcript without an end phrase.
 6. The watch sends the note to the phone on `/captains-log/note`.
 7. The phone receives the message, timestamps it locally at receipt time, and inserts a row in `log_entries`.

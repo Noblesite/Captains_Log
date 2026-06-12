@@ -325,11 +325,18 @@ class MainActivity : ComponentActivity() {
         private const val RESTART_LISTENING_DELAY_MS = 350L
 
         private val endCommandRegexes = listOf(
-            Regex("\\bcomputer\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
-            Regex("\\bcaptain\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
-            Regex("\\bend\\s+captain(?:['’]?s)?\\s+log\\b", RegexOption.IGNORE_CASE),
-            Regex("\\bend\\s+log\\b", RegexOption.IGNORE_CASE),
+            endCommandRegex("\\bcomputer\\s+(?:end|and)\\s+log\\b"),
+            endCommandRegex("\\bcapt(?:ain|in)(?:['’]?s)?\\s+(?:end|and)\\s+log\\b"),
+            endCommandRegex("\\b(?:end|and)\\s+capt(?:ain|in)(?:['’]?s)?\\s+log\\b"),
+            endCommandRegex("\\bend\\s+log\\b"),
         )
+
+        private fun endCommandRegex(pattern: String): Regex {
+            return Regex(
+                "(?:$pattern)\\s*(?:[.!?,;:]\\s*)?$",
+                RegexOption.IGNORE_CASE,
+            )
+        }
     }
 }
 

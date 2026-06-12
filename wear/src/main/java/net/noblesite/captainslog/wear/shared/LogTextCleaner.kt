@@ -2,10 +2,10 @@ package net.noblesite.captainslog.wear.shared
 
 object LogTextCleaner {
     private val commandPhrases = listOf(
-        Regex("\\bcomputer\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bcaptain\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bend\\s+captain(?:['’]?s)?\\s+log\\b", RegexOption.IGNORE_CASE),
-        Regex("\\bend\\s+log\\b", RegexOption.IGNORE_CASE),
+        endCommandRegex("\\bcomputer\\s+(?:end|and)\\s+log\\b"),
+        endCommandRegex("\\bcapt(?:ain|in)(?:['’]?s)?\\s+(?:end|and)\\s+log\\b"),
+        endCommandRegex("\\b(?:end|and)\\s+capt(?:ain|in)(?:['’]?s)?\\s+log\\b"),
+        endCommandRegex("\\bend\\s+log\\b"),
     )
 
     fun clean(rawText: String): String {
@@ -14,5 +14,12 @@ object LogTextCleaner {
             .replace(Regex("\\s+([,.!?])"), "$1")
             .replace(Regex("\\s{2,}"), " ")
             .trim(' ', '\n', '\t', '.', ',', ';', ':')
+    }
+
+    private fun endCommandRegex(pattern: String): Regex {
+        return Regex(
+            "(?:$pattern)\\s*(?:[.!?,;:]\\s*)?$",
+            RegexOption.IGNORE_CASE,
+        )
     }
 }
