@@ -66,7 +66,7 @@ class MainActivity : ComponentActivity() {
                 canSendNow = currentTranscript.isNotBlank() && status == UiState.Listening,
                 onSendNow = { finalizeAndSend(currentTranscript) },
                 onRetry = { retryPayload?.let(::sendToPhone) },
-            onListen = { requestMicrophoneAndListen() },
+                onListen = { requestMicrophoneAndListen() },
                 onCancel = { finish() },
             )
         }
@@ -264,8 +264,7 @@ class MainActivity : ComponentActivity() {
     private fun cleanTranscript(raw: String): Pair<String, Boolean> {
         var cleaned = raw.trim()
         var commandDetected = false
-        endPhrases.forEach { phrase ->
-            val regex = Regex("\\b${Regex.escape(phrase)}\\b", RegexOption.IGNORE_CASE)
+        endCommandRegexes.forEach { regex ->
             if (regex.containsMatchIn(cleaned)) {
                 commandDetected = true
                 cleaned = regex.replace(cleaned, "").trim()
@@ -325,10 +324,11 @@ class MainActivity : ComponentActivity() {
         private const val TAG = "CaptainsLogWear"
         private const val RESTART_LISTENING_DELAY_MS = 350L
 
-        private val endPhrases = listOf(
-            "computer end log",
-            "captain end log",
-            "end log",
+        private val endCommandRegexes = listOf(
+            Regex("\\bcomputer\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
+            Regex("\\bcaptain\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
+            Regex("\\bend\\s+captain(?:['’]?s)?\\s+log\\b", RegexOption.IGNORE_CASE),
+            Regex("\\bend\\s+log\\b", RegexOption.IGNORE_CASE),
         )
     }
 }

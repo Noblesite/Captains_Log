@@ -4,6 +4,7 @@ object LogTextCleaner {
     private val commandPhrases = listOf(
         Regex("\\bcomputer\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
         Regex("\\bcaptain\\s+end\\s+log\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bend\\s+captain(?:['’]?s)?\\s+log\\b", RegexOption.IGNORE_CASE),
         Regex("\\bend\\s+log\\b", RegexOption.IGNORE_CASE),
     )
 
