@@ -8,16 +8,21 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +78,16 @@ class MainActivity : ComponentActivity() {
         requestMicrophoneAndListen()
     }
 
+    override fun onResume() {
+        super.onResume()
+        setKeepScreenAwake(enabled = true)
+    }
+
+    override fun onPause() {
+        setKeepScreenAwake(enabled = false)
+        super.onPause()
+    }
+
     override fun onDestroy() {
         Log.d(TAG, "Destroying SpeechRecognizer")
         speechRecognizer?.setRecognitionListener(null)
@@ -80,6 +95,14 @@ class MainActivity : ComponentActivity() {
         speechRecognizer?.destroy()
         speechRecognizer = null
         super.onDestroy()
+    }
+
+    private fun setKeepScreenAwake(enabled: Boolean) {
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
     }
 
     private fun requestMicrophoneAndListen() {
@@ -371,7 +394,9 @@ private fun WatchLogScreen(
         ) {
             TimeText()
             Column(
-                modifier = Modifier.padding(horizontal = 18.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -387,11 +412,12 @@ private fun WatchLogScreen(
                     color = SoftWhite,
                 )
                 if (transcript.isNotBlank() && status == UiState.Listening) {
-                    Text(
-                        text = transcript.take(80),
-                        textAlign = TextAlign.Center,
-                        color = SoftWhite.copy(alpha = 0.78f),
+                    TranscriptPreview(
+                        transcript = transcript,
+                        modifier = Modifier.weight(1f),
                     )
+                } else {
+                    Box(modifier = Modifier.weight(1f))
                 }
                 if (canRetry) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -418,6 +444,32 @@ private fun WatchLogScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TranscriptPreview(
+    transcript: String,
+    modifier: Modifier = Modifier,
+) {
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(transcript, scrollState.maxValue) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Text(
+            text = transcript,
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(scrollState),
+            textAlign = TextAlign.Center,
+            color = SoftWhite.copy(alpha = 0.78f),
+        )
     }
 }
 
